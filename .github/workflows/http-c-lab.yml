@@ -1,0 +1,59 @@
+name: HTTP-C DevOps Lab
+on:
+  push:
+    branches: [lab/devops]
+    paths:
+      - 'server.c'
+      - 'Dockerfile'
+      - 'index.html'
+      - 'style.css'
+      - '.github/workflows/http-c-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile C server
+        run: gcc -Wall -Wextra -o /tmp/http-c-check server.c
+  container-smoke:
+    needs: source-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t http-c-lab:${{ github.sha }} .
+      - name: Start isolated container
+        run: docker run -d --name http-c-lab --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:18080:8080 http-c-lab:${{ github.sha }}
+      - name: Wait for readiness
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18080/ > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo 'Readiness failed' >&2
+          exit 1
+      - name: Verify HTTP responses
+        run: |
+          set -eu
+          for route in / /about /style.css; do
+            code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:18080$route")
+            printf '%s -> HTTP %s\n' "$route" "$code"
+            test "$code" = 200
+          done
+          code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/does-not-exist)
+          printf 'Missing route -> HTTP %s\n' "$code"
+          test "$code" = 404
+      - name: Collect diagnostic evidence
+        if: always()
+        run: |
+          docker ps -a --filter name=http-c-lab
+          docker logs http-c-lab || true
+          docker exec http-c-lab cat /app/access.log || true
+      - name: Clean up isolated container
+        if: always()
+        run: docker rm -f http-c-lab || true
